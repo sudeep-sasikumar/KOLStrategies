@@ -102,6 +102,8 @@ class Hit:
     mc_6h: float | None = None
     mc_24h: float | None = None
     migrated: int = 0
+    min_mc: float | None = None               # lowest market cap seen in the 24 h after the hit
+    min_at: float | None = None
     id: int | None = field(default=None)
 
 

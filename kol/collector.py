@@ -52,6 +52,7 @@ class Collector:
         self.dirty_hits: list[Hit] = []
         self.best_eval: dict[tuple, int] = {}
         self.pending_evals: list[tuple] = []
+        self.pending_paths: list[tuple] = []
         self.passing: dict[tuple, set[str]] = defaultdict(set)
         self.early_sigs: dict[str, list[dict]] = {}
         self.audit_q: asyncio.PriorityQueue = asyncio.PriorityQueue()
@@ -224,6 +225,8 @@ class Collector:
                 t.twitter, t.telegram, t.website = m["twitter"], m["telegram"], m["website"]
             self._recompute_fees(t)
             self._observe(t, t.mc_usd, now)
+            if t.mc_usd and (t.peak_mc or 0) >= C.WARM_MC_USD and in_universe(t):
+                self.pending_paths.append((t.mint, now, t.mc_usd, t.vol_usd, t.buys, t.sells))
         t.last_update = now
         t.next_poll = self._schedule(t, now)
         self.dirty.add(t.mint)
@@ -242,6 +245,9 @@ class Collector:
             changed = False
             if not fill_only and now - h.hit_at <= C.TRACK_S and (h.peak_mc is None or mc > h.peak_mc):
                 h.peak_mc, h.peak_at = mc, now
+                changed = True
+            if not fill_only and now - h.hit_at <= C.TRACK_S and (h.min_mc is None or mc < h.min_mc):
+                h.min_mc, h.min_at = mc, now
                 changed = True
             for label, sec in C.HIT_CHECKPOINTS:
                 if getattr(h, f"mc_{label}") is None and now >= h.hit_at + sec:
@@ -532,6 +538,9 @@ class Collector:
         if self.pending_evals:
             db.save_evals(self.conn, self.pending_evals)
             self.pending_evals.clear()
+        if self.pending_paths:
+            self.conn.executemany("INSERT INTO paths VALUES (?,?,?,?,?,?)", self.pending_paths)
+            self.pending_paths.clear()
         for hour, (creates, up) in self.coverage.items():
             self.conn.execute("INSERT INTO coverage VALUES (?,?,?) ON CONFLICT(hour) DO UPDATE SET "
                               "creates=coverage.creates+excluded.creates, ws_up_s=coverage.ws_up_s+excluded.ws_up_s",

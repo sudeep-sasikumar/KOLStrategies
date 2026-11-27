@@ -210,3 +210,48 @@ def test_fast_migration_label():
     assert not fast_migration(SOON, ["dev"], 1000.0, 1100.0)                # a real filter failure
     assert not fast_migration(SOON, ["dev?"], 1000.0, None)                 # never migrated
     assert not fast_migration(MIGRATED, ["snipers?"], 1000.0, 1100.0)       # only bonding-curve columns
+
+
+def test_research_sql_is_read_only(tmp_path):
+    import pytest as _pt
+    from kol import research
+    p = tmp_path / "x.sqlite"
+    conn = db.connect(p)
+    db.init(conn)
+    conn.execute("INSERT INTO tokens (mint, peak_mc) VALUES ('A', 5)")
+    conn.commit()
+    ro = db.connect(p, readonly=True)
+    out = research.run_select(ro, "SELECT mint, peak_mc FROM tokens", 10)
+    assert out["rows"] == [["A", 5]] and out["columns"] == ["mint", "peak_mc"]
+    for bad in ("DELETE FROM tokens", "ATTACH DATABASE 'y.sqlite' AS y", "PRAGMA table_info(tokens)",
+                "CREATE TABLE z (a)", "UPDATE tokens SET peak_mc=1"):
+        with _pt.raises(research.ResearchError):
+            research.run_select(ro, bad, 10)
+    assert research.run_select(ro, "SELECT COUNT(*) FROM tokens", 10)["rows"] == [[1]]   # still usable
+
+
+def test_hit_min_and_paths_recorded(tmp_path):
+    s = C.Settings(data_dir=tmp_path, bind="127.0.0.1", port=0, password="", cookie_secure=False, tg_token="",
+                   tg_chat="", rpc_url=C.PUBLIC_RPC, rpc_rps=4, pumpportal_ws="", domain="", base_path="/kol",
+                   version="t")
+    conn = db.connect(s.db_path)
+    db.init(conn)
+
+    async def go():
+        coll = Collector(s, conn, _Sess())
+        coll.sol_usd = 100.0
+        await coll.on_create({"mint": "Mpump", "name": "Dog", "symbol": "DOG", "traderPublicKey": "dev",
+                              "bondingCurveKey": "curve", "marketCapSol": 30, "initialBuy": 1e7, "solAmount": 0.3,
+                              "is_mayhem_mode": False, "pool": "pump"})
+        t = coll.tokens["Mpump"]
+        m = {"mc": 9000, "liq": 0, "pair": "P", "dex_id": "pumpfun", "has_bc": True, "has_amm": False,
+             "vol_bc": 6000, "vol_amm": 0, "amm_txns": 0, "buys": 40, "sells": 10, "price_native": None,
+             "twitter": "", "telegram": "", "website": ""}
+        coll._apply_market(t, m, time.time())
+        coll._apply_market(t, dict(m, mc=2500), time.time())
+        coll.flush()
+        return coll
+    coll = asyncio.run(go())
+    h = coll.hits_by_mint["Mpump"][0]                    # the New hit at creation ($3,000)
+    assert h.min_mc == 2500
+    assert conn.execute("SELECT COUNT(*) FROM paths WHERE mint='Mpump'").fetchone()[0] == 2

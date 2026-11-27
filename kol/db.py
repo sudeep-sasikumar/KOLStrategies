@@ -42,6 +42,9 @@ def init(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS events (ts REAL, level TEXT, msg TEXT);
         CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
         CREATE TABLE IF NOT EXISTS coverage (hour INTEGER PRIMARY KEY, creates INTEGER, ws_up_s REAL);
+        -- every market-data observation of tokens that reached $7K (price paths for exit-rule research)
+        CREATE TABLE IF NOT EXISTS paths (mint TEXT, ts REAL, mc REAL, vol REAL, buys INTEGER, sells INTEGER);
+        CREATE INDEX IF NOT EXISTS paths_mint_ts ON paths(mint, ts);
     """)
     conn.commit()
 

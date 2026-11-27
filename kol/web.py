@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import analysis, db
+from . import analysis, db, research
 from . import config as C
 from .strategies import BY_KEY, STRATEGIES
 from .strategies.base import features, in_stage
@@ -189,6 +189,28 @@ def build_app(coll, settings: C.Settings, need_login: bool, market=None) -> web.
             raise web.HTTPNotFound()
         return web.json_response(data)
 
+    async def research_sql(request: web.Request):
+        """Read-only SQL for research (login required): SELECT only, enforced by an SQLite authorizer on a
+        read-only connection, 60 s time limit, 200,000 rows max."""
+        try:
+            body = await request.json()
+            sql = str(body.get("sql", ""))
+            limit = max(1, min(200_000, int(body.get("limit", 50_000))))
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "send JSON {sql, limit}"}, status=400)
+
+        def run():
+            conn = ro_conn()
+            try:
+                return research.run_select(conn, sql, limit)
+            finally:
+                conn.close()
+        try:
+            out = await asyncio.to_thread(run)
+        except research.ResearchError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response(out)
+
     async def healthz(_r):
         return web.json_response({"ok": True, "ws": coll.pp.connected})
 
@@ -197,7 +219,7 @@ def build_app(coll, settings: C.Settings, need_login: bool, market=None) -> web.
         web.get("/", index), web.post("/login", login), web.get("/healthz", healthz),
         web.get("/api/status", status), web.get("/api/strategies", strategies),
         web.get("/api/board/{key}", board_h), web.get("/api/report/{key}", report),
-        web.get("/api/token/{mint}", token),
+        web.get("/api/token/{mint}", token), web.post("/api/research/sql", research_sql),
         web.static("/static", STATIC),
     ])
     from .market import web as market_web    # Market Conditions page (separate module, information only)
